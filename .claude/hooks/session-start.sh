@@ -25,14 +25,19 @@ JSON
 #    `claude plugin list --json`; a failure here is logged and the token
 #    step still runs.
 plugin='slack-channel@local-slack'
-plugin_state() {  # prints missing | enabled | disabled
-  claude plugin list --json 2>/dev/null | node -e '
-    let a = []; try { a = JSON.parse(require("fs").readFileSync(0, "utf8")); } catch {}
-    const p = (Array.isArray(a) ? a : []).find((x) => x.id === process.argv[1]);
-    console.log(!p ? "missing" : p.enabled ? "enabled" : "disabled");' "$plugin" || echo missing
+plugin_state() {  # prints missing | enabled | disabled | error
+  local out
+  out="$(claude plugin list --json 2>/dev/null)" || { echo error; return; }
+  printf '%s' "$out" | node -e '
+    let a; try { a = JSON.parse(require("fs").readFileSync(0, "utf8")); } catch { a = null; }
+    if (!Array.isArray(a)) { console.log("error"); process.exit(0); }
+    const p = a.find((x) => x.id === process.argv[1]);
+    console.log(!p ? "missing" : p.enabled ? "enabled" : "disabled");' "$plugin" || echo error
 }
 has_line() { printf '%s\n' "$1" | grep -Ex "[[:space:]]*(>|❯) $2[[:space:]]*" >/dev/null; }
-if [ "$(plugin_state)" = missing ]; then
+pstate="$(plugin_state)"
+[ "$pstate" = error ] && echo "[session-start] could not read the plugin list; skipped install" >&2
+if [ "$pstate" = missing ]; then
   markets="$(claude plugin marketplace list 2>/dev/null || true)"
   if ! has_line "$markets" 'local-slack' && ! claude plugin marketplace add "$market" >/dev/null 2>&1; then
     echo "[session-start] could not register the local-slack marketplace" >&2
@@ -55,14 +60,17 @@ fi
 pstate="$(plugin_state)"
 if [ "${SLACK_CLOUD_PLUGIN:-disabled}" = "enabled" ]; then
   [ "$pstate" = disabled ] && { claude plugin enable "$plugin" >/dev/null 2>&1 || echo "[session-start] could not enable $plugin" >&2; }
-elif [ "$pstate" = enabled ]; then
+elif [ "$pstate" != missing ] && [ "$pstate" != disabled ]; then
+  # enabled, or unknown because the listing failed: disable, then require a
+  # confirmed disabled/missing state; otherwise uninstall and confirm missing.
   claude plugin disable "$plugin" >/dev/null 2>&1 || true
-  if [ "$(plugin_state)" = enabled ]; then
+  pstate="$(plugin_state)"
+  if [ "$pstate" != disabled ] && [ "$pstate" != missing ]; then
     claude plugin uninstall "$plugin" >/dev/null 2>&1 || true
     if [ "$(plugin_state)" = missing ]; then
-      echo "[session-start] could not disable $plugin; uninstalled it instead" >&2
+      echo "[session-start] could not confirm $plugin is disabled; uninstalled it instead" >&2
     else
-      echo "[session-start] could not disable or uninstall $plugin; it may take Slack events" >&2
+      echo "[session-start] could not confirm $plugin is disabled or removed; it may take Slack events" >&2
       exit 1
     fi
   fi
