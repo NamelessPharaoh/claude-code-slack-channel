@@ -52,10 +52,10 @@ fi
 #     the plugin is installed by this hook, after plugins load, so it isn't
 #     running yet. If it can't be disabled it is uninstalled, and if that
 #     fails too the hook exits non-zero.
-state="$(plugin_state)"
+pstate="$(plugin_state)"
 if [ "${SLACK_CLOUD_PLUGIN:-disabled}" = "enabled" ]; then
-  [ "$state" = disabled ] && { claude plugin enable "$plugin" >/dev/null 2>&1 || echo "[session-start] could not enable $plugin" >&2; }
-elif [ "$state" = enabled ]; then
+  [ "$pstate" = disabled ] && { claude plugin enable "$plugin" >/dev/null 2>&1 || echo "[session-start] could not enable $plugin" >&2; }
+elif [ "$pstate" = enabled ]; then
   claude plugin disable "$plugin" >/dev/null 2>&1 || true
   if [ "$(plugin_state)" = enabled ]; then
     claude plugin uninstall "$plugin" >/dev/null 2>&1 || true
