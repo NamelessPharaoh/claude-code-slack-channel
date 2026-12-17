@@ -25,7 +25,7 @@ JSON
 #    (no grep -q in a pipe under pipefail) and match whole "> name" lines.
 #    A failure here is logged and the token step still runs.
 plugin='slack-channel@local-slack'
-has_line() { printf '%s\n' "$1" | grep -Ex "[[:space:]]*> $2[[:space:]]*" >/dev/null; }
+has_line() { printf '%s\n' "$1" | grep -Ex "[[:space:]]*(>|❯) $2[[:space:]]*" >/dev/null; }
 plugins="$(claude plugin list 2>/dev/null || true)"
 if ! has_line "$plugins" "$plugin"; then
   markets="$(claude plugin marketplace list 2>/dev/null || true)"
@@ -43,11 +43,14 @@ fi
 #     Channels can't run in a cloud session, yet an enabled copy still opens
 #     a Socket Mode connection and Slack spreads events across every open
 #     connection, so it would take messages meant for a real bridge.
-status="$(printf '%s\n' "$plugins" | awk -v p="$plugin" '$0 ~ "> "p"$" {f=1; next} f && /Status:/ {print; exit}')"
+#     The state is applied directly (no parsing of the listing). This sets
+#     the saved state; a plugin already loaded in a resumed session stays
+#     loaded until the session restarts. In a fresh container the plugin is
+#     installed by this hook, after plugins load, so it isn't running yet.
 if [ "${SLACK_CLOUD_PLUGIN:-disabled}" = "enabled" ]; then
-  case "$status" in *disabled*) claude plugin enable "$plugin" >/dev/null 2>&1 || echo "[session-start] could not enable $plugin" >&2 ;; esac
+  claude plugin enable "$plugin" >/dev/null 2>&1 || true
 else
-  case "$status" in *enabled*) claude plugin disable "$plugin" >/dev/null 2>&1 || echo "[session-start] could not disable $plugin" >&2 ;; esac
+  claude plugin disable "$plugin" >/dev/null 2>&1 || true
 fi
 
 # 3. Token file, 0700 dir / 0600 file, written atomically.
@@ -73,8 +76,14 @@ const parse = (line) => {
   return { key: t.slice(0, eq).trim(), val: v };
 };
 // Tighten an existing install even when nothing needs filling.
-try { if (fs.existsSync(dir)) fs.chmodSync(dir, 0o700); } catch {}
-try { if (fs.existsSync(file)) fs.chmodSync(file, 0o600); } catch {}
+// If that fails, say so and write nothing: the tokens would not be private.
+for (const [p, mode] of [[dir, 0o700], [file, 0o600]]) {
+  if (!fs.existsSync(p)) continue;
+  try { fs.chmodSync(p, mode); } catch (e) {
+    log(`could not chmod ${p} to ${mode.toString(8)} (${e.code}); tokens may be readable by others, nothing written`);
+    process.exit(1);
+  }
+}
 let lines = [];
 if (fs.existsSync(file)) {
   try {
