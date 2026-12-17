@@ -33,30 +33,55 @@ if ! has_line "$plugins" 'slack-channel@local-slack'; then
 fi
 
 # 3. Token file, 0700 dir / 0600 file, written atomically.
-#    Only fills in tokens the file lacks, so a rotation done with
-#    /slack-channel:configure survives resume/clear/compact, and other keys
-#    (SLACK_ACCESS_MODE, SLACK_SENDABLE_ROOTS, ...) are kept.
-env_file="$state/.env"
-if [ -f "$env_file" ] && grep -q '^SLACK_BOT_TOKEN=' "$env_file" && grep -q '^SLACK_APP_TOKEN=' "$env_file"; then
-  exit 0
-fi
-bot="${SLACK_BOT_TOKEN:-}"
-app="${SLACK_APP_TOKEN:-}"
-if [ -z "$bot" ] || [ -z "$app" ]; then
-  echo "[session-start] SLACK_BOT_TOKEN/SLACK_APP_TOKEN not set; skipped $env_file" >&2
-  exit 0
-fi
-case "$bot" in xoxb-*) ;; *) echo "[session-start] SLACK_BOT_TOKEN does not start with xoxb-; skipped $env_file" >&2; exit 0 ;; esac
-case "$app" in xapp-*) ;; *) echo "[session-start] SLACK_APP_TOKEN does not start with xapp-; skipped $env_file" >&2; exit 0 ;; esac
-(
-  umask 077
-  mkdir -p "$state"
-  chmod 700 "$state"
-  tmp="$(mktemp "$state/.env.XXXXXX")"
-  if [ -f "$env_file" ]; then
-    grep -v -E '^(SLACK_BOT_TOKEN|SLACK_APP_TOKEN)=' "$env_file" > "$tmp" || true
-  fi
-  printf 'SLACK_BOT_TOKEN=%s\nSLACK_APP_TOKEN=%s\n' "$bot" "$app" >> "$tmp"
-  chmod 600 "$tmp"
-  mv "$tmp" "$env_file"
-)
+#    Parses the existing file with the same rules as server.ts loadEnv()
+#    (trim, skip blanks/#, first "=", strip matching quotes). A token that
+#    already has a nonempty value is kept, so a /slack-channel:configure
+#    rotation survives; only missing ones are filled from the environment,
+#    after a prefix check. Other lines are copied unchanged. If the file
+#    exists but can't be read, nothing is written. Values are never printed.
+SLACK_STATE="$state" node - <<'JS'
+const fs = require('node:fs');
+const path = require('node:path');
+const dir = process.env.SLACK_STATE;
+const file = path.join(dir, '.env');
+const log = (m) => process.stderr.write(`[session-start] ${m}\n`);
+const parse = (line) => {
+  const t = line.trim();
+  if (!t || t.startsWith('#')) return null;
+  const eq = t.indexOf('=');
+  if (eq < 0) return null;
+  let v = t.slice(eq + 1).trim();
+  if ((v.startsWith('"') && v.endsWith('"')) || (v.startsWith("'") && v.endsWith("'"))) v = v.slice(1, -1);
+  return { key: t.slice(0, eq).trim(), val: v };
+};
+let lines = [];
+if (fs.existsSync(file)) {
+  try {
+    lines = fs.readFileSync(file, 'utf-8').split('\n');
+  } catch (e) {
+    log(`cannot read ${file} (${e.code}); left unchanged`);
+    process.exit(0);
+  }
+}
+const have = {};
+for (const l of lines) { const kv = parse(l); if (kv) have[kv.key] = kv.val; }
+const want = { SLACK_BOT_TOKEN: 'xoxb-', SLACK_APP_TOKEN: 'xapp-' };
+const add = [];
+for (const [key, prefix] of Object.entries(want)) {
+  if (have[key]) continue;
+  const v = process.env[key] || '';
+  if (!v) { log(`${key} missing in ${file} and not set; not filled`); continue; }
+  if (!v.startsWith(prefix)) { log(`${key} does not start with ${prefix}; not filled`); continue; }
+  add.push(`${key}=${v}`);
+}
+if (!add.length) process.exit(0);
+// Drop empty entries for the keys being filled; keep everything else verbatim.
+const kept = lines.filter((l) => { const kv = parse(l); return !(kv && kv.key in want && !kv.val); });
+while (kept.length && kept[kept.length - 1] === '') kept.pop();
+fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+fs.chmodSync(dir, 0o700);
+const tmp = path.join(dir, `.env.${process.pid}.tmp`);
+fs.writeFileSync(tmp, [...kept, ...add].join('\n') + '\n', { mode: 0o600, flag: 'wx' });
+fs.chmodSync(tmp, 0o600);
+fs.renameSync(tmp, file);
+JS
