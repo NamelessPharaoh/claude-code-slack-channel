@@ -21,13 +21,18 @@ cat > "$market/.claude-plugin/marketplace.json" <<'JSON'
 {"name":"local-slack","owner":{"name":"local"},"plugins":[{"name":"slack-channel","source":"./slack-channel","description":"Slack channel bridge from the cloned repo"}]}
 JSON
 
-# 2. Install the plugin only when it is missing. Capture the listings first
-#    (no grep -q in a pipe under pipefail) and match whole "> name" lines.
-#    A failure here is logged and the token step still runs.
+# 2. Install the plugin only when it is missing. State comes from
+#    `claude plugin list --json`; a failure here is logged and the token
+#    step still runs.
 plugin='slack-channel@local-slack'
+plugin_state() {  # prints missing | enabled | disabled
+  claude plugin list --json 2>/dev/null | node -e '
+    let a = []; try { a = JSON.parse(require("fs").readFileSync(0, "utf8")); } catch {}
+    const p = (Array.isArray(a) ? a : []).find((x) => x.id === process.argv[1]);
+    console.log(!p ? "missing" : p.enabled ? "enabled" : "disabled");' "$plugin" || echo missing
+}
 has_line() { printf '%s\n' "$1" | grep -Ex "[[:space:]]*(>|❯) $2[[:space:]]*" >/dev/null; }
-plugins="$(claude plugin list 2>/dev/null || true)"
-if ! has_line "$plugins" "$plugin"; then
+if [ "$(plugin_state)" = missing ]; then
   markets="$(claude plugin marketplace list 2>/dev/null || true)"
   if ! has_line "$markets" 'local-slack' && ! claude plugin marketplace add "$market" >/dev/null 2>&1; then
     echo "[session-start] could not register the local-slack marketplace" >&2
@@ -36,21 +41,31 @@ if ! has_line "$plugins" "$plugin"; then
   else
     echo "[session-start] could not install $plugin" >&2
   fi
-  plugins="$(claude plugin list 2>/dev/null || true)"
 fi
 
 # 2b. Keep the plugin disabled unless SLACK_CLOUD_PLUGIN=enabled.
 #     Channels can't run in a cloud session, yet an enabled copy still opens
 #     a Socket Mode connection and Slack spreads events across every open
 #     connection, so it would take messages meant for a real bridge.
-#     The state is applied directly (no parsing of the listing). This sets
-#     the saved state; a plugin already loaded in a resumed session stays
-#     loaded until the session restarts. In a fresh container the plugin is
-#     installed by this hook, after plugins load, so it isn't running yet.
+#     This sets the saved state; a plugin already loaded in a resumed
+#     session stays loaded until the session restarts. In a fresh container
+#     the plugin is installed by this hook, after plugins load, so it isn't
+#     running yet. If it can't be disabled it is uninstalled, and if that
+#     fails too the hook exits non-zero.
+state="$(plugin_state)"
 if [ "${SLACK_CLOUD_PLUGIN:-disabled}" = "enabled" ]; then
-  claude plugin enable "$plugin" >/dev/null 2>&1 || true
-else
+  [ "$state" = disabled ] && { claude plugin enable "$plugin" >/dev/null 2>&1 || echo "[session-start] could not enable $plugin" >&2; }
+elif [ "$state" = enabled ]; then
   claude plugin disable "$plugin" >/dev/null 2>&1 || true
+  if [ "$(plugin_state)" = enabled ]; then
+    claude plugin uninstall "$plugin" >/dev/null 2>&1 || true
+    if [ "$(plugin_state)" = missing ]; then
+      echo "[session-start] could not disable $plugin; uninstalled it instead" >&2
+    else
+      echo "[session-start] could not disable or uninstall $plugin; it may take Slack events" >&2
+      exit 1
+    fi
+  fi
 fi
 
 # 3. Token file, 0700 dir / 0600 file, written atomically.
