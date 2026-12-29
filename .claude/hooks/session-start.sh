@@ -105,7 +105,7 @@ elif [ "$pstate" != missing ] && [ "$pstate" != disabled ]; then
     fi
   fi
   if [ "$initial" = enabled ]; then
-    echo "[session-start] $plugin was enabled when this session started; restart the session to stop its Slack connection" >&2
+    echo "[session-start] $plugin was enabled when this session started; restart the session to stop its Slack connection"
   fi
 fi
 
@@ -157,7 +157,7 @@ for (const [key, prefix] of Object.entries(want)) {
   if (have[key]) continue;
   const v = process.env[key] || '';
   if (!v) { log(`${key} missing in ${file} and not set; not filled`); continue; }
-  if (!v.startsWith(prefix)) { log(`${key} does not start with ${prefix}; not filled`); continue; }
+  if (!v.startsWith(prefix) || /[\r\n]/.test(v)) { log(`${key} must be a single-line ${prefix} token; not filled`); continue; }
   add.push(`${key}=${v}`);
 }
 if (!add.length) process.exit(0);
