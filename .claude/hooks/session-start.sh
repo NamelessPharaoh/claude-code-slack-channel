@@ -4,6 +4,10 @@
 # marketplace that points at this checkout, installs the plugin if missing,
 # and writes the token file from SLACK_BOT_TOKEN / SLACK_APP_TOKEN.
 # Token values are never printed.
+#
+# Cloud threads in a Claude Project don't run hooks from .claude/settings.json
+# (https://code.claude.com/docs/en/claude-projects). There, run it by hand:
+#   CLAUDE_CODE_REMOTE=true .claude/hooks/session-start.sh
 set -euo pipefail
 
 if [ "${CLAUDE_CODE_REMOTE:-}" != "true" ]; then
@@ -49,6 +53,7 @@ market_state() {
     console.log(!m ? "missing" : ours ? "ours" : "other");' "$market" || echo error
 }
 pstate="$(plugin_state)"
+initial="$pstate"  # enabled here means it may already be loaded in this session
 [ "$pstate" = error ] && echo "[session-start] could not read the plugin list; skipped install" >&2
 if [ "$pstate" = missing ]; then
   mstate="$(market_state)"
@@ -98,6 +103,9 @@ elif [ "$pstate" != missing ] && [ "$pstate" != disabled ]; then
       echo "[session-start] could not confirm $plugin is disabled or removed; it may take Slack events" >&2
       exit 1
     fi
+  fi
+  if [ "$initial" = enabled ]; then
+    echo "[session-start] $plugin was enabled when this session started; restart the session to stop its Slack connection" >&2
   fi
 fi
 
