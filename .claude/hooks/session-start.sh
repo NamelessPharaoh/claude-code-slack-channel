@@ -35,12 +35,30 @@ plugin_state() {  # prints missing | enabled | disabled | error
     const p = a.find((x) => x.id === process.argv[1]);
     console.log(!p ? "missing" : p.enabled ? "enabled" : "disabled");' "$plugin" || echo error
 }
-has_line() { printf '%s\n' "$1" | grep -Ex "[[:space:]]*(>|❯) $2[[:space:]]*" >/dev/null; }
+# Whose marketplace holds the local-slack name: missing | ours | other | error.
+market_state() {
+  local out
+  out="$(claude plugin marketplace list --json 2>/dev/null)" || { echo error; return; }
+  printf '%s' "$out" | node -e '
+    const fs = require("fs");
+    const real = (p) => { try { return fs.realpathSync(p); } catch { return p; } };
+    let a; try { a = JSON.parse(fs.readFileSync(0, "utf8")); } catch { a = null; }
+    if (!Array.isArray(a)) { console.log("error"); process.exit(0); }
+    const m = a.find((x) => x.name === "local-slack");
+    const ours = m && m.source === "directory" && m.path && real(m.path) === real(process.argv[1]);
+    console.log(!m ? "missing" : ours ? "ours" : "other");' "$market" || echo error
+}
 pstate="$(plugin_state)"
 [ "$pstate" = error ] && echo "[session-start] could not read the plugin list; skipped install" >&2
 if [ "$pstate" = missing ]; then
-  markets="$(claude plugin marketplace list 2>/dev/null || true)"
-  if ! has_line "$markets" 'local-slack' && ! claude plugin marketplace add "$market" >/dev/null 2>&1; then
+  mstate="$(market_state)"
+  if [ "$mstate" = missing ]; then
+    claude plugin marketplace add "$market" >/dev/null 2>&1 || true
+    mstate="$(market_state)"
+  fi
+  if [ "$mstate" = other ]; then
+    echo "[session-start] local-slack is registered from another source; left it alone and skipped install" >&2
+  elif [ "$mstate" != ours ]; then
     echo "[session-start] could not register the local-slack marketplace" >&2
   elif claude plugin install "$plugin" --scope user >/dev/null 2>&1; then
     echo "[session-start] installed $plugin" >&2
@@ -60,7 +78,13 @@ fi
 #     fails too the hook exits non-zero.
 pstate="$(plugin_state)"
 if [ "${SLACK_CLOUD_PLUGIN:-disabled}" = "enabled" ]; then
-  [ "$pstate" = disabled ] && { claude plugin enable "$plugin" >/dev/null 2>&1 || echo "[session-start] could not enable $plugin" >&2; }
+  if [ "$pstate" = disabled ]; then
+    if [ "$(market_state)" != ours ]; then
+      echo "[session-start] $plugin does not come from this checkout; not enabled" >&2
+    elif ! claude plugin enable "$plugin" >/dev/null 2>&1; then
+      echo "[session-start] could not enable $plugin" >&2
+    fi
+  fi
 elif [ "$pstate" != missing ] && [ "$pstate" != disabled ]; then
   # enabled, or unknown because the listing failed: disable, then require a
   # confirmed disabled/missing state; otherwise uninstall and confirm missing.
