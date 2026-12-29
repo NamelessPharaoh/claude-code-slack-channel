@@ -11,10 +11,11 @@ if [ "${CLAUDE_CODE_REMOTE:-}" != "true" ]; then
 fi
 
 repo="${CLAUDE_PROJECT_DIR:-$(pwd)}"
-market="$HOME/.claude/local-marketplace"
+market="$HOME/.claude/ccsc-cloud-marketplace"
 state="${SLACK_STATE_DIR:-$HOME/.claude/channels/slack}"
 
 # 1. Local marketplace wrapping this checkout (the repo ships no marketplace.json).
+#    Only this hook writes this directory, so replacing the manifest is safe.
 mkdir -p "$market/.claude-plugin"
 ln -sfn "$repo" "$market/slack-channel"
 cat > "$market/.claude-plugin/marketplace.json" <<'JSON'
